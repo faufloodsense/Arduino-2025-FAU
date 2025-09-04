@@ -38,17 +38,17 @@ Edit `config.h` to set Wi-Fi credentials and API endpoint:
 
 ## Customization
 
-- Change the filtering mode (`MODE_MEAN`, `MODE_MEDIAN`, `MODE_MODE`) in `sensorcfg.h` or in your main loop.
+- Change the filtering mode (`MODE_MEAN`, `MODE_MEDIAN`, `MODE_MODE`) in `sensorcfg.h` or in main loop.
 - Adjust the number of readings and sampling rate for environment.
 
 ## Getting Started
 
 1. Connect HC-SR04 sensor to the specified pins.
 2. Update `config.h` with Wi-Fi and API details.
-3. Upload the code to your board using the Arduino IDE or VS Code with the Arduino extension.
+3. Upload the code to board using the Arduino IDE or VS Code with the Arduino extension.
 4. Open the Serial Monitor to view debug output.
 
 ## Troubleshooting
 
-- If Wi-Fi does not connect, check your credentials and ensure your board supports Wi-Fi.
+- If Wi-Fi does not connect, check credentials and ensure board supports Wi-Fi.
 - If sensor readings are erratic, try increasing the number of samples or adjusting the filtering mode.
