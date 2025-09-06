@@ -3,12 +3,8 @@
 
 #pragma once
 
-// Pin assignments for HC-SR04 ultrasonic sensor
-#define TRIGGER_PIN 5   // GPIO5 example
-#define ECHO_PIN    18  // GPIO18 example
-
-// Maximum measurable distance for sensor (~400 cm)
-#define MAX_DISTANCE_CM 400  
+// Pin assignment for MaxBotix analog output (use an analog-capable pin, e.g., GPIO36)
+#define SENSOR_PIN 36   // GPIO36 (VP) is analog-capable on ESP32
 
 // Sensor operation modes (used for filtering readings)
 #define MODE_MEAN   1
