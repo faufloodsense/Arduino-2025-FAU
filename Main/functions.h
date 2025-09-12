@@ -3,6 +3,9 @@
 
 #include <Arduino.h>
 
+// Prints an unsigned value as a two-digit hexadecimal number (for debugging purposes)
+void printHex2(unsigned v);
+
 // Swaps two elements in an array
 void swap(uint16_t *p, uint16_t *q);
 
