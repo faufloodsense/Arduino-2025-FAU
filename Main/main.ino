@@ -9,55 +9,53 @@
 
 static RadioEvents_t RadioEvents;
 
-//void onTxDone(void) {
-//  Serial.println("TX done");
-//}
-
-//void onTxTimeout(void) {
-//  Serial.println("TX timeout");
-//}
-
-// Function to send data over LoRa
+// --- Function to send data over LoRa ---
 void send_lora(String payload) {
     Radio.Send((uint8_t *)payload.c_str(), payload.length());
 }
 
-const int MAX_LOGS = 256;            // Maximum number of readings stored
-const int LOG_SIZE = sizeof(uint16_t);
-int addr = 0;                         // Current EEPROM write address
-String serialBuffer = "";              // Buffer for serial input
-
-// Structure to store a single reading with USB connection state
+// --- EEPROM logging setup ---
 struct LogEntry {
-    uint16_t distance_cm;             // Measured distance in cm
-    bool usbConnected;                // True if USB was connected during measurement
+    uint16_t distance_cm;   // Measured distance in cm
+    bool usbConnected;      // True if USB was connected during measurement
 };
 
+const int MAX_LOGS = 50;                      // Store up to 50 readings
+const int LOG_SIZE = sizeof(LogEntry);        // Actual size of one entry
+int addr = 0;                                 // Current EEPROM write address
+String serialBuffer = "";                     // Buffer for serial input
+
+// --- Battery helper ---
 float readBattery() {
-    // Returns battery voltage in volts
-    return getBatteryVoltage() / 1000.0;
+    return getBatteryVoltage() / 1000.0; // Returns voltage in volts
 }
 
+// --- EEPROM write ---
 void logReading(uint16_t distance_cm) {
-    // Save a reading and USB state into EEPROM
     LogEntry entry;
     entry.distance_cm = distance_cm;
-    entry.usbConnected = Serial;       // true if USB is connected
-    EEPROM.put(addr, entry);
-    addr += sizeof(LogEntry);
-    
-    // Wrap circular buffer
-    if (addr >= MAX_LOGS * sizeof(LogEntry)) addr = 0;
+    entry.usbConnected = Serial;  
 
-    EEPROM.commit();                    // Commit changes to EEPROM
+    EEPROM.put(addr, entry);
+    addr += LOG_SIZE;
+
+    // Wrap circular buffer
+    if (addr >= MAX_LOGS * LOG_SIZE) addr = 0;
+
+    EEPROM.commit();
+
+    // Debug output
+    Serial.print("Logged ");
+    Serial.print(entry.distance_cm);
+    Serial.println(" cm");
 }
 
+// --- EEPROM read (dump logs) ---
 void dumpLogs() {
-    // Print all stored readings to Serial
     Serial.println("Dumping stored logs:");
     for (int i = 0; i < MAX_LOGS; i++) {
         LogEntry entry;
-        EEPROM.get(i * sizeof(LogEntry), entry);
+        EEPROM.get(i * LOG_SIZE, entry);
 
         if (entry.distance_cm > 0 && entry.distance_cm < 5000) {
             Serial.print(i);
@@ -70,8 +68,8 @@ void dumpLogs() {
     Serial.println("End of logs.");
 }
 
+// --- Handle serial commands ---
 void checkSerialCommands() {
-    // Reads input from the Serial monitor and executes commands.
     while (Serial.available()) {
         char c = Serial.read();
         if (c == '\n' || c == '\r') {
@@ -84,6 +82,7 @@ void checkSerialCommands() {
     }
 }
 
+// --- Arduino setup ---
 void setup() {
     delay(3000);                
     Serial.begin(115200);
@@ -92,18 +91,16 @@ void setup() {
     // Initialize the sensor
     setup_sensor(2, 150, 7);
 
-    // Initialize EEPROM for storing readings
+    // Initialize EEPROM with fixed size for 50 logs
     EEPROM.begin(MAX_LOGS * LOG_SIZE);
-    Serial.println("Sensor logger ready. Type 'dump' to offload readings.");
+    Serial.println("EEPROM initialized for 50 logs. Type 'dump' to offload readings.");
 
-  // Set up radio event handlers
-  //RadioEvents.TxDone = onTxDone;
-  //RadioEvents.TxTimeout = onTxTimeout;
     // Initialize LoRa radio
     Radio.Init(&RadioEvents);
     Radio.SetChannel(915000000); // Adjust frequency for region
 }
 
+// --- Arduino loop ---
 void loop() {
     // Read filtered sensor measurement
     uint16_t waterLevel = read_sensor_using_modes(2, 150, 7);
