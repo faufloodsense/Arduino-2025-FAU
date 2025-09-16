@@ -5,7 +5,7 @@
 #define triggerPin GPIO5
 
 // Initializes sensor pins (if needed)
-void setup_maxbotix(unsigned int mode, unsigned int sampling_rate , unsigned int numberOfReadings);
+void setup_sensor(unsigned int mode, unsigned int sampling_rate , unsigned int numberOfReadings);
 
 // Returns a single raw sensor reading (distance in cm)
 uint16_t read_sensor_using_modes(unsigned int sensorMode, unsigned int sensor_sampling_rate, unsigned int sensor_numberOfReadings);

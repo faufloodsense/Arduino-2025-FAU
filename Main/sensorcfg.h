@@ -16,7 +16,4 @@ extern unsigned int sensorMode;            // Filtering mode: Mean/Median/Mode
 extern unsigned int sensor_sampling_rate;  // ms between readings
 extern unsigned int sensor_numberOfReadings; // number of samples per measurement
 
-// Used to detect out-of-range or failed readings
-extern bool sensor_error;
-
 #endif
