@@ -12,6 +12,7 @@ void printHex2(unsigned v) {
 // Swap two array elements (used in sorting)
 void swap(uint16_t  *p, uint16_t  *q) {
     int t;
+    
     t = *p;
     *p = *q;
     *q = t;
@@ -63,7 +64,7 @@ uint16_t mode(uint16_t readings_arr[], size_t n, unsigned int sensor_numberOfRea
                 mode_ = readings_arr[i];
             }
         } else
-            counter = 1;    
+            counter = 1;          // reset counter.
     }
     return mode_;
 }
