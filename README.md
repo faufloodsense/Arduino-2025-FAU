@@ -1,6 +1,6 @@
 # Ultrasonic Sensor & Wi-Fi Reporting Module
 
-This section of the project handles water level measurement using an MaxBotix HRXL-MaxSonar ultrasonic sensor, processes the readings with configurable filtering (mean, median, mode), and reports results to a remote API via Wi-Fi.
+This project measures water levels using a MaxBotix HRXL-MaxSonar ultrasonic sensor, filters the readings using a real-time calibration and z-score-based thresholding system, and transmits valid measurements via LoRa using a CubeCell Board Plus. Logged data is also stored in EEPROM for later retrieval.
 
 ## Features
 
