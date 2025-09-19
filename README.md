@@ -5,33 +5,47 @@ This section of the project handles water level measurement using an MaxBotix HR
 ## Features
 
 - **Sensor Support:** MaxBotix HRXL-MaxSonar ultrasonic sensor
-- **Configurable Filtering:** Choose mean, median, or mode for noise reduction
-- **Modular Codebase:** Sensor logic and filtering are separated for clarity and maintainability
+- **Real Time Filtering:** Calibration, baseline rejection, and z-score validation
+- **- LoRa Transmission:** Sends JSON-formatted readings over LoRa at filtered intervals
+- **EEPROM Logging** Stores accepted readings with USB connection status (for troubleshooting)
+- **Modular Codebase:** Sensor logic, filtering, and transmission are cleanly separate
 
 ## File Overview
 
-- `main.ino` — Main application loop; initializes hardware, takes measurements, and sends data
-- `sensor.h/cpp` — Sensor reading and filtering logic
-- `functions.h/cpp` — Helper functions for mean, median, and mode calculations
-- `sensorcfg.h` — Pin assignments, sensor modes, and configuration variables
+- `main.ino` — Main loop; handles timing, battery checks, sensor polling, logging, and LoRa transmission
+- `sensor.h/cpp` — Abstracted sensor interface; wraps filtering logic and exposes clean API
+- `advanced_filter.h/cpp` — Real-time calibration and filtering logic with diagnostic output
+- `sensorcfg.h` — Pin assignments and hardware configuratio
 
 ## How It Works
 
-1. **Setup:** Initializes serial communication and sensor pins.
-2. **Measurement:** Takes multiple readings, applies selected filtering mode.
-4. **Loop:** Waits for the next measurement cycle.
+1. **Setup:** Initializes serial ports, EEPROM, sensor power, and LoRa radio
+2. **Calibration:** Collects baseline readings for 10 seconds, filters outliers, and computes a stable reference 
+3. **Measurement Loop:** 
+- Polls sensor every 100 ms
+- Accepts readings only every 3000 ms if they pass baseline and z-score checks
+- Logs accepted readings to EEPROM and transmits over LoRa
+- Prints battery voltage every 3000 ms
+- Responds to serial commands (e.g. "dump" to view logs)
 
 ## Customization
 
-- Change the filtering mode (`MODE_MEAN`, `MODE_MEDIAN`, `MODE_MODE`) in `sensorcfg.h` or in main loop.
-- Adjust the number of readings and sampling rate for environment.
+- Adjust SAMPLE_INTERVAL and RUN_PERIOD_MS in main.ino and advanced_filter.cpp to control polling and filtering cadence
+- Modify LENIENCY_MM or Z_CAL_POS_MAX in advanced_filter.cpp to tune rejection sensitivity
+- Change LoRa frequency in main.ino (Radio.SetChannel(...)) to match your region
 
 ## Getting Started
 
-1. Connect MaxBotix sensor to the specified pins.
-2. Upload the code to board using the Arduino IDE or VS Code with the Arduino extension.
-3. Open the Serial Monitor to view debug output.
+1. Connect the MaxBotix sensor to the CubeCell Board Plus using the specified serial and power pins
+2. Upload the code using Arduino IDE or VS Code with CubeCell support
+3. Open the Serial Monitor at 115200 baud to view calibration and diagnostic output
+4. Type "dump" in the Serial Monitor to view stored readings (when not connected via USB)
 
 ## Troubleshooting
 
-- If sensor readings are erratic, try increasing the number of samples or adjusting the filtering mode.
+- If no readings are transmitted, ensure the sensor is outputting valid serial frames and calibration completes successfully
+- If readings are rejected too often, reduce LENIENCY_MM or increase CAL_MIN_KEEP
+- If LoRa transmission fails, verify antenna connection and regional frequency settings
+- If EEPROM logs appear corrupted, check for power interruptions or excessive write cycles
+
+

@@ -1,62 +1,54 @@
-#include "sensor.h"        // Sensor driver (MaxBotix / HC-SR04)
-#include "functions.h"     // Filtering utilities: mean/median/mode
-#include "sensorcfg.h"     // Sensor pin definitions and configuration
-#include "LoRaWan_APP.h"   // CubeCell LoRaWAN library
-#include <EEPROM.h>
+#include "sensor.h"           // Abstracted sensor interface
+#include "sensorcfg.h"        // Sensor pin configuration
+#include "advanced_filter.h"  // Filtering, calibration, and diagnostics
+#include "LoRaWan_APP.h"      // LoRa transmission API
+#include <EEPROM.h>           // Non-volatile storage for logging
 
-#define SAMPLE_INTERVAL 2000         // Time between measurements (ms)
-#define MIN_BATTERY_VOLTAGE 3.3      // Minimum safe voltage to log data (V)
+// Timing intervals (in milliseconds)
+#define SAMPLE_INTERVAL 100           // Sensor polling interval
+#define BATTERY_PRINT_INTERVAL 3000   // Battery voltage print interval
+#define MIN_BATTERY_VOLTAGE 3.3       // Minimum voltage required to log data
 
-static RadioEvents_t RadioEvents;
+static RadioEvents_t RadioEvents;     // LoRa radio event structure
 
-// --- Function to send data over LoRa ---
-void send_lora(String payload) {
-    Radio.Send((uint8_t *)payload.c_str(), payload.length());
-}
-
-// --- EEPROM logging setup ---
+// Structure for logging sensor readings to EEPROM
 struct LogEntry {
-    uint16_t distance_cm;   // Measured distance in cm
-    bool usbConnected;      // True if USB was connected during measurement
+    uint16_t distance_cm;     // Measured distance in centimeters
+    bool usbConnected;        // Whether USB was connected during logging
 };
 
-const int MAX_LOGS = 50;                      // Store up to 50 readings
-const int LOG_SIZE = sizeof(LogEntry);        // Actual size of one entry
-int addr = 0;                                 // Current EEPROM write address
-String serialBuffer = "";                     // Buffer for serial input
+const int MAX_LOGS = 50;               // Max number of log entries
+const int LOG_SIZE = sizeof(LogEntry); // Size of each log entry
+int addr = 0;                          // Current EEPROM write address
+String serialBuffer = "";             // Buffer for serial command input
 
-// --- Battery helper ---
+// Timing trackers for non-blocking loop execution
+unsigned long lastSensorTime = 0;
+unsigned long lastBatteryPrint = 0;
+
+// Reads and returns battery voltage in volts
 float readBattery() {
-    return getBatteryVoltage() / 1000.0; // Returns voltage in volts
+    return getBatteryVoltage() / 1000.0;
 }
 
-// --- EEPROM write ---
+// Stores a sensor reading in EEPROM with USB connection status
 void logReading(uint16_t distance_cm) {
     LogEntry entry;
     entry.distance_cm = distance_cm;
-    entry.usbConnected = Serial;  
+    entry.usbConnected = Serial;
 
     EEPROM.put(addr, entry);
     addr += LOG_SIZE;
-
-    // Wrap circular buffer
-    if (addr >= MAX_LOGS * LOG_SIZE) addr = 0;
-
+    if (addr >= MAX_LOGS * LOG_SIZE) addr = 0;  // Wrap around if full
     EEPROM.commit();
-
-    // Debug output
-    Serial.print("Logged ");
-    Serial.print(entry.distance_cm);
-    Serial.println(" cm");
 }
 
-// --- EEPROM read (dump logs) ---
+// Dumps all stored log entries to serial
 void dumpLogs() {
     Serial.println("Dumping stored logs:");
     for (int i = 0; i < MAX_LOGS; i++) {
         LogEntry entry;
         EEPROM.get(i * LOG_SIZE, entry);
-
         if (entry.distance_cm > 0 && entry.distance_cm < 5000) {
             Serial.print(i);
             Serial.print(": ");
@@ -68,7 +60,7 @@ void dumpLogs() {
     Serial.println("End of logs.");
 }
 
-// --- Handle serial commands ---
+// Handles incoming serial commands (e.g., "dump")
 void checkSerialCommands() {
     while (Serial.available()) {
         char c = Serial.read();
@@ -82,56 +74,57 @@ void checkSerialCommands() {
     }
 }
 
-// --- Arduino setup ---
+// Sends a JSON-formatted payload over LoRa
+void send_lora(String payload) {
+    Radio.Send((uint8_t *)payload.c_str(), payload.length());
+}
+
+// Initializes serial, sensor, EEPROM, and LoRa radio
 void setup() {
-    delay(3000);                
+    delay(3000);  // Optional startup delay for serial monitor readiness
     Serial.begin(115200);
     Serial.println("Starting sensor logger...");
 
-    // Initialize the sensor
-    setup_sensor(2, 150, 7);
+    setup_sensor(2, 150, 7);  // Delegates to advanced filtering setup
 
-    // Initialize EEPROM with fixed size for 50 logs
     EEPROM.begin(MAX_LOGS * LOG_SIZE);
     Serial.println("EEPROM initialized for 50 logs. Type 'dump' to offload readings.");
 
-    // Initialize LoRa radio
     Radio.Init(&RadioEvents);
-    Radio.SetChannel(915000000); // Adjust frequency for region
+    Radio.SetChannel(915000000);  // LoRa frequency (adjust for region)
 }
 
-// --- Arduino loop ---
+// Main loop: handles timed sensor reads, battery prints, LoRa sends, and serial commands
 void loop() {
-    // Read filtered sensor measurement
-    uint16_t waterLevel = read_sensor_using_modes(2, 150, 7);
+    unsigned long now = millis();
 
-    // Check battery voltage
-    float vbat = readBattery();
-
-    // Only log reading if battery is above safe threshold
-    if (vbat >= MIN_BATTERY_VOLTAGE) {
-        logReading(waterLevel);
+    // Print battery voltage every BATTERY_PRINT_INTERVAL
+    if (now - lastBatteryPrint >= BATTERY_PRINT_INTERVAL) {
+        lastBatteryPrint = now;
+        float vbat = readBattery();
+        if (Serial) {
+            Serial.print("Battery: ");
+            Serial.print(vbat, 2);
+            Serial.println(" V");
+        }
     }
 
-    // If USB is connected, print live data and handle commands
-    if (Serial) {
-        Serial.print("Measured: ");
-        Serial.print(waterLevel);
-        Serial.print(" cm, Battery: ");
-        Serial.print(vbat, 2);
-        Serial.println(" V");
+    // Poll sensor every SAMPLE_INTERVAL, but only transmit if filter accepts the reading
+    if (now - lastSensorTime >= SAMPLE_INTERVAL) {
+        lastSensorTime = now;
 
-        // Create JSON payload
-        String jsonData = "{\"sensor\":\"ultrasonic\",\"distance\":" + String(waterLevel) + "}";
-        Serial.println(jsonData);
+        uint16_t waterLevel = read_sensor_using_modes(2, 150, 7);  // Returns 0 if rejected
+        float vbat = readBattery();
 
-        // Transmit via LoRa
-        send_lora(jsonData);
+        if (waterLevel > 0) {  // Only transmit and log if reading was accepted by filter
+            if (vbat >= MIN_BATTERY_VOLTAGE) {
+                logReading(waterLevel);  // Log only if battery is sufficient
+            }
 
-        // Handle any serial commands (e.g., dump)
-        checkSerialCommands();
+            String jsonData = "{\"sensor\":\"ultrasonic\",\"distance\":" + String(waterLevel) + "}";
+            send_lora(jsonData);  // Transmit reading over LoRa
+        }
     }
 
-    // Wait for next measurement cycle
-    delay(SAMPLE_INTERVAL);
+    checkSerialCommands();  // Handle user input from serial
 }
