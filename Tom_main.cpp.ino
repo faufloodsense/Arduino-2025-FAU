@@ -1,13 +1,19 @@
 /*
   CubeCell + MaxBotix — Non-blocking, 10s calibration (pos-outlier filtered),
-  baseline + 100 mm leniency, adaptive read rate (0.5s/1.0s),
-  SKIP new extreme outliers, and verbose pruning for existing window items.
+  baseline + 100 mm leniency, adaptive read rate (0.5s/1.0s).
 
-  Output examples (post-cal):
-    distance=2800mm, z=-0.50, baseline=2800.12, period_ms=1000
-    discarded_new: value=300mm, z=-3.20, reason=|z|>Z_PRUNE
-    removed_from_window: value=2799mm, z=-3.60, idx=1, reason=|z|>Z_PRUNE
-    check sensor: 2950mm (> threshold 2900.12)
+  RULE:
+    Count consecutive NEW negative extremes that meet the prune requirement
+    (z < 0 && |z| > Z_PRUNE) and are discarded. After 5 in a row, the NEXT
+    new negative extreme is forced into the window (accepted) and we
+    recalculate its z. Then the streak resets to 0.
+
+  Example logs:
+    discarded_new_neg (streak=1)
+    ...
+    discarded_new_neg (streak=5)
+    accept_due_to_neg_discard_streak_and_recalc: value=..., z_before=..., recalculated_z=...
+    protect_one_neg_extreme=1
 */
 
 #include "Arduino.h"
@@ -38,7 +44,7 @@ static const unsigned RUN_FAST_MS       = 500;   // fastest: 0.5 s
 static const float    Z_NEG_FAST        = -2.5f; // go fast if newest z <= -2.5
 
 // Pruning threshold for window items (both + and -)
-static const float    Z_PRUNE           = 6.0f;  // remove / skip if |z| > 3.5
+static const float    Z_PRUNE           = 6.0f;  // extreme threshold
 
 // ========= POWER =========
 static inline void vextOn()  { pinMode(Vext, OUTPUT); digitalWrite(Vext, LOW); }
@@ -66,8 +72,11 @@ static void mean_std(const int *arr, uint16_t cnt, float &mu, float &sd) {
   sd = sqrt(var / cnt);  // population std
 }
 
-// Recompute z for all items in window and prune any with |z| > Z_PRUNE.
-// Multi-pass until stable or window too small.
+// ========= PRUNER (for existing items) =========
+// This prunes existing window items with |z| > Z_PRUNE.
+// It does NOT affect the "discard streak" (that counts NEW discards only).
+static uint8_t protect_one_neg_extreme = 0;
+
 static void prune_window_extremes_verbose() {
   for (;;) {
     if (n < 2) return;
@@ -78,7 +87,14 @@ static void prune_window_extremes_verbose() {
     float removeZ = 0.0f;
     for (uint8_t i=0; i<n; ++i) {
       float z = (win[i] - mu) / sd;
-      if (fabsf(z) > Z_PRUNE) { removeIdx = i; removeZ = z; break; }
+      if (fabsf(z) > Z_PRUNE) {
+        if (z < 0 && protect_one_neg_extreme) {
+          protect_one_neg_extreme = 0;               // one-time protection
+          Serial.println("prune_skip_once_for_neg_extreme (protected)");
+          continue;                                  // skip this candidate, keep scanning
+        }
+        removeIdx = i; removeZ = z; break;
+      }
     }
     if (removeIdx < 0) return;
 
@@ -158,6 +174,9 @@ static float computeBaselineFiltered(int *buf, uint16_t &cnt) {
   return mu;
 }
 
+// ========= NEW-NEGATIVE-DISCARD STREAK =========
+static uint8_t neg_discard_streak = 0;  // counts consecutive NEW negative discards
+
 // ========= SETUP / LOOP =========
 void setup() {
   Serial.begin(230400);
@@ -199,6 +218,8 @@ void loop() {
 
         n = 0;                // fresh window
         runPeriodMs = RUN_BASE_MS;  // start at 1.0 s
+        neg_discard_streak = 0;
+        protect_one_neg_extreme = 0;
       } else {
         Serial.print("cal=1, n=");
         Serial.print(calib_count);
@@ -246,25 +267,65 @@ void loop() {
     Serial.print(", baseline=");
     Serial.print(baseline, 2);
     Serial.print(", period_ms=");
-    Serial.println(runPeriodMs);
+    Serial.print(runPeriodMs);
+    Serial.print(", neg_discard_streak=");
+    Serial.println(neg_discard_streak);
 
     // Adaptive period: go faster (0.5 s) if "major negative" z
     if (have_z && z <= Z_NEG_FAST) runPeriodMs = RUN_FAST_MS;
     else                           runPeriodMs = RUN_BASE_MS;
 
     // ---- Decide whether to append newest sample or discard as outlier ----
-    if (have_z && fabsf(z) > Z_PRUNE) {
-      Serial.print("discarded_new: value=");
-      Serial.print(mm);
-      Serial.print("mm, z=");
-      Serial.print(z, 2);
-      Serial.println(", reason=|z|>Z_PRUNE");
-      // skip appending
-      continue;
+    bool is_extreme  = (have_z && fabsf(z) > Z_PRUNE);
+    bool is_negative = (have_z && z < 0);
+
+    if (is_extreme) {
+      if (is_negative) {
+        // NEW negative extreme: either accept (after 5 discards) or discard+count
+        if (neg_discard_streak >= 5) {
+          float z_before = z;
+
+          // Force-accept this negative extreme
+          push_shift_append(mm);
+
+          // Reset streak and protect from immediate prune once
+          neg_discard_streak = 0;
+          protect_one_neg_extreme = 1;
+
+          // Recalculate z for the just-appended item with updated window
+          float mu2=0, sd2=0, z_after=0;
+          mean_std(win, n, mu2, sd2);
+          if (n >= 2 && sd2 > Z_EPS) z_after = (win[n-1] - mu2) / sd2;
+
+          Serial.print("accept_due_to_neg_discard_streak_and_recalc: value=");
+          Serial.print(mm);
+          Serial.print("mm, z_before=");
+          Serial.print(z_before, 2);
+          Serial.print(", recalculated_z=");
+          Serial.println(z_after, 2);
+
+          // After append, we may still prune others:
+          prune_window_extremes_verbose();
+          continue;
+        } else {
+          // Count this discard toward the streak
+          neg_discard_streak++;
+          Serial.print("discarded_new_neg (streak=");
+          Serial.print(neg_discard_streak);
+          Serial.println(")");
+          continue;
+        }
+      } else {
+        // Positive extreme: discard and reset the negative discard streak
+        neg_discard_streak = 0;
+        Serial.println("discarded_new_pos");
+        continue;
+      }
     }
 
-    // Append the new (accepted) sample
+    // Not extreme (or no z yet) -> accept normally and reset streak
     push_shift_append(mm);
+    neg_discard_streak = 0;
 
     // Prune older extremes in window (announce each)
     prune_window_extremes_verbose();
