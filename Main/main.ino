@@ -44,7 +44,7 @@ uint8_t  appSKey[16] = { 0 };
 bool     loraWanAdr        = true;   // Adaptive data rate
 bool     isTxConfirmed     = false;   // Request ACKs for uplinks
 uint8_t  appPort           = 2;      // Application port
-uint32_t appTxDutyCycle    = 60000;  // Uplink interval (ms)
+uint32_t appTxDutyCycle    = 10000;  // Uplink interval (ms)
 uint8_t  confirmedNbTrials = 4;      // Retries for confirmed uplinks
 bool     keepNet           = false;  // Whether to keep session after reset
 
