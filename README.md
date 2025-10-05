@@ -6,7 +6,7 @@ This project measures water levels using a MaxBotix HRXL-MaxSonar ultrasonic sen
 
 - **Sensor Support:** MaxBotix HRXL-MaxSonar ultrasonic sensor
 - **Real Time Filtering:** Calibration, baseline rejection, and z-score validation
-- **- LoRa Transmission:** Sends JSON-formatted readings over LoRa at filtered intervals
+- **LoRa Transmission:** Sends JSON-formatted readings over LoRa at filtered intervals
 - **EEPROM Logging** Stores accepted readings with USB connection status (for troubleshooting)
 - **Modular Codebase:** Sensor logic, filtering, and transmission are cleanly separate
 
