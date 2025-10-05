@@ -1,49 +1,81 @@
+#define DEBUG_LEVEL 2   // Enable Heltec LoRaWAN debug prints
+
 #include "sensor.h"           // Abstracted sensor interface
 #include "sensorcfg.h"        // Sensor pin configuration
 #include "advanced_filter.h"  // Filtering, calibration, and diagnostics
-#include "LoRaWan_APP.h"      // LoRa transmission API
+#include "LoRaWan_APP.h"      // LoRaWAN stack and transmission API
 #include <EEPROM.h>           // Non-volatile storage for logging
 
-// Timing intervals (in milliseconds)
-#define SAMPLE_INTERVAL 100           // Sensor polling interval
-#define BATTERY_PRINT_INTERVAL 3000   // Battery voltage print interval
+// ---------------- Timing intervals (in milliseconds) ----------------
+#define SAMPLE_INTERVAL 100           // Sensor polling interval (not used directly here)
+#define BATTERY_PRINT_INTERVAL 3000   // How often to print battery voltage
 #define MIN_BATTERY_VOLTAGE 3.3       // Minimum voltage required to log data
 
-static RadioEvents_t RadioEvents;     // LoRa radio event structure
-
-// Structure for logging sensor readings to EEPROM
+// ---------------- EEPROM Logging ----------------
+// Structure to store a single log entry in EEPROM
 struct LogEntry {
     uint16_t distance_cm;     // Measured distance in centimeters
     bool usbConnected;        // Whether USB was connected during logging
 };
 
-const int MAX_LOGS = 50;               // Max number of log entries
+const int MAX_LOGS = 50;               // Maximum number of log entries to keep
 const int LOG_SIZE = sizeof(LogEntry); // Size of each log entry
 int addr = 0;                          // Current EEPROM write address
-String serialBuffer = "";             // Buffer for serial command input
+String serialBuffer = "";              // Buffer for serial command input
 
-// Timing trackers for non-blocking loop execution
-unsigned long lastSensorTime = 0;
-unsigned long lastBatteryPrint = 0;
+// ---------------- LoRaWAN Globals ----------------
+// LoRaWAN configuration and credentials
+bool overTheAirActivation = true;
+LoRaMacRegion_t loraWanRegion = LORAMAC_REGION_US915;
+DeviceClass_t   loraWanClass  = CLASS_A;
 
-// Reads and returns battery voltage in volts
+// OTAA keys
+uint8_t devEui[8] = { 0x70, 0xB3, 0xD5, 0x7E, 0xD0, 0x07, 0x2E, 0x14 };
+uint8_t appEui[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+uint8_t appKey[16]= { 0xD0, 0x68, 0xEF, 0xD1, 0x4A, 0xA1, 0x13, 0x6D,
+                      0x98, 0x50, 0xBA, 0xDB, 0x8D, 0x57, 0x03, 0xDB };
+
+// ABP placeholders (not used if OTAA is enabled)
+uint32_t devAddr = 0x00000000;
+uint8_t  nwkSKey[16] = { 0 };
+uint8_t  appSKey[16] = { 0 };
+
+// LoRaWAN stack behavior
+bool     loraWanAdr        = true;   // Adaptive data rate
+bool     isTxConfirmed     = true;   // Request ACKs for uplinks
+uint8_t  appPort           = 2;      // Application port
+uint32_t appTxDutyCycle    = 60000;  // Uplink interval (ms)
+uint8_t  confirmedNbTrials = 4;      // Retries for confirmed uplinks
+bool     keepNet           = false;  // Whether to keep session after reset
+
+// US915 sub-band mask (selects which channels are active)
+uint16_t userChannelsMask[6] = { 0xFF00, 0, 0, 0, 0, 0 };
+
+// ---------------- Mode Control ----------------
+// Diagnostic mode bypasses LoRaWAN and just prints sensor data
+bool diagnosticMode = true;   // Start in diagnostic mode by default
+
+// Forward declaration
+void prepareTxFrame(uint8_t port);
+
+// ---------------- Helpers ----------------
+// Read battery voltage in volts
 float readBattery() {
     return getBatteryVoltage() / 1000.0;
 }
 
-// Stores a sensor reading in EEPROM with USB connection status
+// Store a reading into EEPROM (circular buffer)
 void logReading(uint16_t distance_cm) {
     LogEntry entry;
     entry.distance_cm = distance_cm;
-    entry.usbConnected = Serial;
-
+    entry.usbConnected = Serial;   // True if USB is connected
     EEPROM.put(addr, entry);
     addr += LOG_SIZE;
-    if (addr >= MAX_LOGS * LOG_SIZE) addr = 0;  // Wrap around if full
+    if (addr >= MAX_LOGS * LOG_SIZE) addr = 0;  // Wrap around
     EEPROM.commit();
 }
 
-// Dumps all stored log entries to serial
+// Dump all stored logs to Serial
 void dumpLogs() {
     Serial.println("Dumping stored logs:");
     for (int i = 0; i < MAX_LOGS; i++) {
@@ -60,13 +92,21 @@ void dumpLogs() {
     Serial.println("End of logs.");
 }
 
-// Handles incoming serial commands (e.g., "dump")
+// Handle simple serial commands from user
+// - "dump" prints EEPROM logs
+// - "mode" toggles diagnostic vs LoRaWAN mode
 void checkSerialCommands() {
     while (Serial.available()) {
         char c = Serial.read();
         if (c == '\n' || c == '\r') {
             serialBuffer.trim();
-            if (serialBuffer.equalsIgnoreCase("dump")) dumpLogs();
+            if (serialBuffer.equalsIgnoreCase("dump")) {
+                dumpLogs();
+            } else if (serialBuffer.equalsIgnoreCase("mode")) {
+                diagnosticMode = !diagnosticMode;
+                Serial.print("Diagnostic mode is now ");
+                Serial.println(diagnosticMode ? "ON" : "OFF");
+            }
             serialBuffer = "";
         } else {
             serialBuffer += c;
@@ -74,57 +114,113 @@ void checkSerialCommands() {
     }
 }
 
-// Sends a JSON-formatted payload over LoRa
-void send_lora(String payload) {
-    Radio.Send((uint8_t *)payload.c_str(), payload.length());
+// ---------------- LoRaWAN Payload Builder ----------------
+// Collects sensor + battery data and prepares a 4-byte payload
+void prepareTxFrame(uint8_t port) {
+    uint16_t distance_mm;
+    bool gotReading = getFilteredReading(distance_mm);  // Use advanced filter
+
+    uint16_t vbat_mV = (uint16_t)(readBattery() * 1000);
+
+    if (!gotReading) {
+        Serial.println("No valid filtered reading this cycle, skipping uplink.");
+        appDataSize = 0;
+        return;
+    }
+
+    // Payload format: [distance high][distance low][vbat high][vbat low]
+    appDataSize = 4;
+    appData[0] = (distance_mm >> 8) & 0xFF;
+    appData[1] = distance_mm & 0xFF;
+    appData[2] = (vbat_mV >> 8) & 0xFF;
+    appData[3] = vbat_mV & 0xFF;
+
+    Serial.print("Prepared uplink: distance=");
+    Serial.print(distance_mm);
+    Serial.print(" mm, battery=");
+    Serial.print(vbat_mV);
+    Serial.println(" mV");
+
+    // Only log if battery is above safe threshold
+    if (readBattery() >= MIN_BATTERY_VOLTAGE) {
+        logReading(distance_mm / 10);  // Store in cm
+    }
 }
 
-// Initializes serial, sensor, EEPROM, and LoRa radio
+// ---------------- Setup & Loop ----------------
 void setup() {
-    delay(3000);  // Optional startup delay for serial monitor readiness
     Serial.begin(115200);
-    Serial.println("Starting sensor logger...");
+    delay(2000); // Allow USB to enumerate
+    Serial.println("Booting...");
 
-    setup_sensor(2, 150, 7);  // Delegates to advanced filtering setup
-
+    boardInitMcu();              // Initialize board hardware
+    setupAdvancedFilter();       // Start sensor calibration
+    Serial.println("Sensor initialized and ready.");
     EEPROM.begin(MAX_LOGS * LOG_SIZE);
-    Serial.println("EEPROM initialized for 50 logs. Type 'dump' to offload readings.");
 
-    Radio.Init(&RadioEvents);
-    Radio.SetChannel(915000000);  // LoRa frequency (adjust for region)
+    // Print current mode at startup
+    Serial.print("Starting in ");
+    Serial.println(diagnosticMode ? "Diagnostic Mode" : "LoRaWAN Mode");
+
+    deviceState = DEVICE_STATE_INIT;
 }
 
-// Main loop: handles timed sensor reads, battery prints, LoRa sends, and serial commands
 void loop() {
     unsigned long now = millis();
 
-    // Print battery voltage every BATTERY_PRINT_INTERVAL
+    // Periodically print battery voltage
+    static unsigned long lastBatteryPrint = 0;
     if (now - lastBatteryPrint >= BATTERY_PRINT_INTERVAL) {
         lastBatteryPrint = now;
         float vbat = readBattery();
-        if (Serial) {
-            Serial.print("Battery: ");
-            Serial.print(vbat, 2);
-            Serial.println(" V");
-        }
+        Serial.print("Battery: ");
+        Serial.print(vbat, 2);
+        Serial.println(" V");
     }
 
-    // Poll sensor every SAMPLE_INTERVAL, but only transmit if filter accepts the reading
-    if (now - lastSensorTime >= SAMPLE_INTERVAL) {
-        lastSensorTime = now;
-
-        uint16_t waterLevel = read_sensor_using_modes(2, 150, 7);  // Returns 0 if rejected
-        float vbat = readBattery();
-
-        if (waterLevel > 0) {  // Only transmit and log if reading was accepted by filter
-            if (vbat >= MIN_BATTERY_VOLTAGE) {
-                logReading(waterLevel);  // Log only if battery is sufficient
+    // ---------------- Diagnostic Mode ----------------
+    if (diagnosticMode) {
+        // Continuously run filter and print diagnostics
+        uint16_t diag_mm;
+        getFilteredReading(diag_mm);
+    }
+    // ---------------- LoRaWAN Mode ----------------
+    else {
+        switch (deviceState) {
+            case DEVICE_STATE_INIT: {
+                LoRaWAN.init(loraWanClass, loraWanRegion);
+                deviceState = DEVICE_STATE_JOIN;
+                break;
             }
-
-            String jsonData = "{\"sensor\":\"ultrasonic\",\"distance\":" + String(waterLevel) + "}";
-            send_lora(jsonData);  // Transmit reading over LoRa
+            case DEVICE_STATE_JOIN: {
+                Serial.println("Joining network (OTAA)...");
+                LoRaWAN.join();
+                break;
+            }
+            case DEVICE_STATE_SEND: {
+                prepareTxFrame(appPort);
+                if (appDataSize > 0) {
+                    LoRaWAN.send();
+                    Serial.println("Uplink transmitted (waiting for ACK if confirmed).");
+                }
+                deviceState = DEVICE_STATE_CYCLE;
+                break;
+            }
+            case DEVICE_STATE_CYCLE: {
+                LoRaWAN.cycle(appTxDutyCycle);
+                deviceState = DEVICE_STATE_SLEEP;
+                break;
+            }
+            case DEVICE_STATE_SLEEP: {
+                LoRaWAN.sleep();
+                break;
+            }
+            default:
+                deviceState = DEVICE_STATE_INIT;
+                break;
         }
     }
 
-    checkSerialCommands();  // Handle user input from serial
+    // Always check for user commands over Serial
+    checkSerialCommands();
 }

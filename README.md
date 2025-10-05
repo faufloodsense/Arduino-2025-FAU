@@ -1,6 +1,6 @@
-# Ultrasonic Sensor & Wi-Fi Reporting Module
+# Ultrasonic Sensor & LoRa Reporting Module
 
-This section of the project handles water level measurement using an MaxBotix HRXL-MaxSonar ultrasonic sensor, processes the readings with configurable filtering (mean, median, mode), and reports results to a remote API via Wi-Fi.
+This project measures water levels using a MaxBotix HRXL-MaxSonar ultrasonic sensor, filters the readings using a real-time calibration and z-score-based thresholding system, and transmits valid measurements via LoRa using a CubeCell Board Plus. Logged data is also stored in EEPROM for later retrieval.
 
 ## Features
 
@@ -26,13 +26,13 @@ This section of the project handles water level measurement using an MaxBotix HR
 - Accepts readings only every 3000 ms if they pass baseline and z-score checks
 - Logs accepted readings to EEPROM and transmits over LoRa
 - Prints battery voltage every 3000 ms
-- Responds to serial commands (e.g. "dump" to view logs)
+- Responds to serial commands (e.g. "dump" to view logs, "mode" to toggle diagnostic mode)
 
 ## Customization
 
 - Adjust SAMPLE_INTERVAL and RUN_PERIOD_MS in main.ino and advanced_filter.cpp to control polling and filtering cadence
 - Modify LENIENCY_MM or Z_CAL_POS_MAX in advanced_filter.cpp to tune rejection sensitivity
-- Change LoRa frequency in main.ino (Radio.SetChannel(...)) to match your region
+- Update LoRaWAN region and keys in main.ino to match your deployment
 
 ## Getting Started
 
