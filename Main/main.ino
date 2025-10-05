@@ -42,7 +42,7 @@ uint8_t  appSKey[16] = { 0 };
 
 // LoRaWAN stack behavior
 bool     loraWanAdr        = true;   // Adaptive data rate
-bool     isTxConfirmed     = false;   // Request ACKs for uplinks
+bool     isTxConfirmed     = true;   // Request ACKs for uplinks
 uint8_t  appPort           = 2;      // Application port
 uint32_t appTxDutyCycle    = 60000;  // Uplink interval (ms)
 uint8_t  confirmedNbTrials = 4;      // Retries for confirmed uplinks
@@ -103,15 +103,12 @@ void checkSerialCommands() {
             if (serialBuffer.equalsIgnoreCase("dump")) {
                 dumpLogs();
             } else if (serialBuffer.equalsIgnoreCase("mode")) {
-                diagnosticMode = !diagnosticMode;  // toggle each time
+                diagnosticMode = !diagnosticMode;
                 Serial.print("Diagnostic mode is now ");
                 Serial.println(diagnosticMode ? "ON" : "OFF");
 
-                if (diagnosticMode) {
-                    deviceState = DEVICE_STATE_INIT;
-                } else {
-                    deviceState = DEVICE_STATE_INIT;
-                }
+                // Reset LoRaWAN state machine whenever we switch
+                deviceState = DEVICE_STATE_INIT;
             }
             serialBuffer = "";
         } else {
@@ -120,46 +117,38 @@ void checkSerialCommands() {
     }
 }
 
-
 // ---------------- LoRaWAN Payload Builder ----------------
+// Collects sensor + battery data and prepares a 4-byte payload
 void prepareTxFrame(uint8_t port) {
-    static uint16_t lastDistance = 0;   // cache last valid distance
     uint16_t distance_mm;
-    bool gotReading = getFilteredReading(distance_mm);
+    bool gotReading = getFilteredReading(distance_mm);  // Use advanced filter
 
-    // If we got a new reading, update the cache
-    if (gotReading) {
-        lastDistance = distance_mm;
-    }
+    uint16_t vbat_mV = (uint16_t)(readBattery() * 1000);
 
-    // If we still have nothing valid, skip this cycle
-    if (lastDistance == 0) {
-        Serial.println("No valid reading yet, skipping uplink.");
+    if (!gotReading) {
+        Serial.println("No valid filtered reading this cycle, skipping uplink.");
         appDataSize = 0;
         return;
     }
 
-    // Always send the last known good value
-    uint16_t vbat_mV = (uint16_t)(readBattery() * 1000);
-
+    // Payload format: [distance high][distance low][vbat high][vbat low]
     appDataSize = 4;
-    appData[0] = (lastDistance >> 8) & 0xFF;
-    appData[1] = lastDistance & 0xFF;
+    appData[0] = (distance_mm >> 8) & 0xFF;
+    appData[1] = distance_mm & 0xFF;
     appData[2] = (vbat_mV >> 8) & 0xFF;
     appData[3] = vbat_mV & 0xFF;
 
     Serial.print("Prepared uplink: distance=");
-    Serial.print(lastDistance);
+    Serial.print(distance_mm);
     Serial.print(" mm, battery=");
     Serial.print(vbat_mV);
     Serial.println(" mV");
 
-    // Log only if battery is above safe threshold
+    // Only log if battery is above safe threshold
     if (readBattery() >= MIN_BATTERY_VOLTAGE) {
-        logReading(lastDistance / 10);  // store in cm
+        logReading(distance_mm / 10);  // Store in cm
     }
 }
-
 
 // ---------------- Setup & Loop ----------------
 void setup() {

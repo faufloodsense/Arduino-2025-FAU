@@ -283,4 +283,3 @@ bool getFilteredReading(uint16_t &distance_mm) {
 
     return false;
 }
-
