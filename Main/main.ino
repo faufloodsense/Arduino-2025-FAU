@@ -42,7 +42,7 @@ uint8_t  appSKey[16] = { 0 };
 
 // LoRaWAN stack behavior
 bool     loraWanAdr        = true;   // Adaptive data rate
-bool     isTxConfirmed     = true;   // Request ACKs for uplinks
+bool     isTxConfirmed     = false;   // Request ACKs for uplinks
 uint8_t  appPort           = 2;      // Application port
 uint32_t appTxDutyCycle    = 60000;  // Uplink interval (ms)
 uint8_t  confirmedNbTrials = 4;      // Retries for confirmed uplinks
