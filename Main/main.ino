@@ -41,12 +41,12 @@ uint8_t  nwkSKey[16] = { 0 };
 uint8_t  appSKey[16] = { 0 };
 
 // LoRaWAN stack behavior
-bool     loraWanAdr        = true;   // Adaptive data rate
+bool     loraWanAdr        = true;    // Adaptive data rate
 bool     isTxConfirmed     = false;   // Request ACKs for uplinks
-uint8_t  appPort           = 2;      // Application port
-uint32_t appTxDutyCycle    = 60000;  // Uplink interval (ms)
-uint8_t  confirmedNbTrials = 4;      // Retries for confirmed uplinks
-bool     keepNet           = false;  // Whether to keep session after reset
+uint8_t  appPort           = 2;       // Application port
+uint32_t appTxDutyCycle    = 10000;   // Uplink interval (ms)
+uint8_t  confirmedNbTrials = 4;       // Retries for confirmed uplinks
+bool     keepNet           = false;   // Whether to keep session after reset
 
 // US915 sub-band mask (selects which channels are active)
 uint16_t userChannelsMask[6] = { 0xFF00, 0, 0, 0, 0, 0 };
@@ -213,34 +213,4 @@ void loop() {
                 break;
             }
             case DEVICE_STATE_JOIN: {
-                Serial.println("Joining network (OTAA)...");
-                LoRaWAN.join();
-                break;
-            }
-            case DEVICE_STATE_SEND: {
-                prepareTxFrame(appPort);
-                if (appDataSize > 0) {
-                    LoRaWAN.send();
-                    Serial.println("Uplink transmitted (waiting for ACK if confirmed).");
-                }
-                deviceState = DEVICE_STATE_CYCLE;
-                break;
-            }
-            case DEVICE_STATE_CYCLE: {
-                LoRaWAN.cycle(appTxDutyCycle);
-                deviceState = DEVICE_STATE_SLEEP;
-                break;
-            }
-            case DEVICE_STATE_SLEEP: {
-                LoRaWAN.sleep();
-                break;
-            }
-            default:
-                deviceState = DEVICE_STATE_INIT;
-                break;
-        }
-    }
-
-    // Always check for user commands over Serial
-    checkSerialCommands();
-}
+                Serial.println("Starting OTAA join in background...");
