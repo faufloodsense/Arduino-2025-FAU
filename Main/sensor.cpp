@@ -18,3 +18,4 @@ uint16_t read_sensor_using_modes(unsigned int mode, unsigned int sampling_rate, 
     bool accepted = getFilteredReading(distance_mm);
     return accepted ? distance_mm : 0;
 }
+

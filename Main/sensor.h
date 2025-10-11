@@ -1,13 +1,9 @@
-#ifndef SENSOR_H
-#define SENSOR_H
+#ifndef SENSORCFG_H
+#define SENSORCFG_H
 
-#include "Arduino.h"
-#define triggerPin GPIO5  // used for power/trigger control
+#pragma once
 
-// Initializes the sensor and starts calibration via advanced filtering
-void setup_sensor(unsigned int mode, unsigned int sampling_rate, unsigned int numberOfReadings);
-
-// Returns a filtered sensor reading in centimeters (delegates to advanced_filter)
-uint16_t read_sensor_using_modes(unsigned int mode, unsigned int sampling_rate, unsigned int numberOfReadings);
+// Pin assignment for MaxBotix analog output (use an analog-capable pin, e.g., GPIO36)
+#define SENSOR_PIN 36   // GPIO36 (VP) is analog-capable on ESP32
 
 #endif
