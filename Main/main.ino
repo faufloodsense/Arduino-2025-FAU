@@ -40,7 +40,7 @@ LoRaMacRegion_t loraWanRegion = LORAMAC_REGION_US915;
 uint16_t userChannelsMask[6] = { 0x00FF,0,0,0,0,0 };
 
 DeviceClass_t loraWanClass = CLASS_A;
-uint32_t appTxDutyCycle = 15000;
+uint32_t appTxDutyCycle = 600000;
 bool overTheAirActivation = true;
 bool loraWanAdr = true;
 bool keepNet = false;
