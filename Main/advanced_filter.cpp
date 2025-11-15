@@ -1,9 +1,6 @@
 #include "advanced_filter.h"
 #include <math.h>
 
-// bring in the flag from your main sketch
-extern bool diagnosticMode;
-
 // ========= CONFIG =========
 #define USE_TRIGGER     0
 #define TRIGGER_PIN     GPIO5
@@ -72,25 +69,12 @@ static void prune_window_extremes_verbose() {
             if (fabsf(z) > Z_PRUNE) {
                 if (z < 0 && protect_one_neg_extreme) {
                     protect_one_neg_extreme = 0;
-                    if (diagnosticMode) {
-                        Serial.println("prune_skip_once_for_neg_extreme (protected)");
-                    }
                     continue;
                 }
                 removeIdx = i; removeZ = z; break;
             }
         }
         if (removeIdx < 0) return;
-
-        if (diagnosticMode) {
-            Serial.print("removed_from_window: value=");
-            Serial.print(win[removeIdx]);
-            Serial.print("mm, z=");
-            Serial.print(removeZ, 2);
-            Serial.print(", idx=");
-            Serial.print(removeIdx);
-            Serial.println(", reason=|z|>Z_PRUNE");
-        }
 
         for (uint8_t j = removeIdx + 1; j < n; ++j) win[j-1] = win[j];
         n--;
@@ -177,24 +161,10 @@ bool getFilteredReading(uint16_t &distance_mm) {
                 uint16_t kept = calib_count;
                 baseline = computeBaselineFiltered(calib_buf, kept);
                 calibrated = true;
-                if (diagnosticMode) {
-                    Serial.print("cal=0, CAL_DONE, baseline=");
-                    Serial.print(baseline, 2);
-                    Serial.print("mm, kept=");
-                    Serial.println(kept);
-                }
                 n = 0;
                 runPeriodMs = RUN_BASE_MS;
                 neg_discard_streak = 0;
                 protect_one_neg_extreme = 0;
-            } else {
-                if (diagnosticMode) {
-                    Serial.print("cal=1, n=");
-                    Serial.print(calib_count);
-                    Serial.print(", last=");
-                    Serial.print(mm);
-                    Serial.println("mm");
-                }
             }
             return false;
         }
@@ -206,13 +176,6 @@ bool getFilteredReading(uint16_t &distance_mm) {
         // Threshold check
         const float threshold = baseline + (float)LENIENCY_MM;
         if ((float)mm > threshold) {
-            if (diagnosticMode) {
-                Serial.print("check sensor: ");
-                Serial.print(mm);
-                Serial.print("mm (> threshold ");
-                Serial.print(threshold, 2);
-                Serial.println(")");
-            }
             return false;
         }
 
@@ -229,20 +192,6 @@ bool getFilteredReading(uint16_t &distance_mm) {
             z = 0.0f;
         }
 
-        // Print diagnostics only if enabled
-        if (diagnosticMode) {
-            Serial.print("distance=");
-            Serial.print(mm);
-            Serial.print("mm, z=");
-            Serial.print(z, 2);
-            Serial.print(", baseline=");
-            Serial.print(baseline, 2);
-            Serial.print(", period_ms=");
-            Serial.print(runPeriodMs);
-            Serial.print(", neg_discard_streak=");
-            Serial.println(neg_discard_streak);
-        }
-
         // Adaptive period
         if (have_z && z <= Z_NEG_FAST) runPeriodMs = RUN_FAST_MS;
         else                           runPeriodMs = RUN_BASE_MS;
@@ -254,41 +203,18 @@ bool getFilteredReading(uint16_t &distance_mm) {
         if (is_extreme) {
             if (is_negative) {
                 if (neg_discard_streak >= 5) {
-                    float z_before = z;
                     push_shift_append(mm);
                     neg_discard_streak = 0;
                     protect_one_neg_extreme = 1;
-
-                    float mu2=0, sd2=0, z_after=0;
-                    mean_std(win, n, mu2, sd2);
-                    if (n >= 2 && sd2 > Z_EPS) z_after = (win[n-1] - mu2) / sd2;
-
-                    if (diagnosticMode) {
-                        Serial.print("accept_due_to_neg_discard_streak_and_recalc: value=");
-                        Serial.print(mm);
-                        Serial.print("mm, z_before=");
-                        Serial.print(z_before, 2);
-                        Serial.print(", recalculated_z=");
-                        Serial.println(z_after, 2);
-                    }
-
                     prune_window_extremes_verbose();
                     distance_mm = mm;
                     return true;
                 } else {
                     neg_discard_streak++;
-                    if (diagnosticMode) {
-                        Serial.print("discarded_new_neg (streak=");
-                        Serial.print(neg_discard_streak);
-                        Serial.println(")");
-                    }
                     return false;
                 }
             } else {
                 neg_discard_streak = 0;
-                if (diagnosticMode) {
-                    Serial.println("discarded_new_pos");
-                }
                 return false;
             }
         }

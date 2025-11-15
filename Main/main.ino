@@ -40,16 +40,13 @@ LoRaMacRegion_t loraWanRegion = LORAMAC_REGION_US915;
 uint16_t userChannelsMask[6] = { 0x00FF,0,0,0,0,0 };
 
 DeviceClass_t loraWanClass = CLASS_A;
-uint32_t appTxDutyCycle = 600000;
+uint32_t appTxDutyCycle = 600000;   // 10 minutes
 bool overTheAirActivation = true;
 bool loraWanAdr = true;
 bool keepNet = false;
 bool isTxConfirmed = true;
 uint8_t appPort = 2;
 uint8_t confirmedNbTrials = 4;
-
-// Mode control
-bool diagnosticMode = true;
 
 // ---------------- Helpers ----------------
 float readBattery() { return getBatteryVoltage() / 1000.0; }
@@ -81,22 +78,10 @@ void checkSerialCommands() {
         if (c=='\n'||c=='\r') {
             serialBuffer.trim();
             if (serialBuffer.equalsIgnoreCase("dump")) dumpLogs();
-            else if (serialBuffer.equalsIgnoreCase("mode")) {
-                diagnosticMode=!diagnosticMode;
-                Serial.print("Diagnostic mode is now ");
-                Serial.println(diagnosticMode?"ON":"OFF");
-                deviceState = DEVICE_STATE_INIT;
-            }
             serialBuffer="";
         } else {
             serialBuffer+=c;
-            if (serialBuffer.equalsIgnoreCase("mode")) {
-                diagnosticMode=!diagnosticMode;
-                Serial.print("Diagnostic mode is now ");
-                Serial.println(diagnosticMode?"ON":"OFF");
-                deviceState = DEVICE_STATE_INIT;
-                serialBuffer="";
-            } else if (serialBuffer.equalsIgnoreCase("dump")) {
+            if (serialBuffer.equalsIgnoreCase("dump")) {
                 dumpLogs();
                 serialBuffer="";
             }
@@ -140,27 +125,40 @@ void setup() {
     setupAdvancedFilter();
 
     Serial.println("Booting...");
-    Serial.print("Starting in ");
-    Serial.println(diagnosticMode?"Diagnostic Mode":"LoRaWAN Mode");
-
     deviceState=DEVICE_STATE_INIT;
 }
 
 // ---------------- Loop ----------------
 void loop() {
     checkSerialCommands();
-    uint16_t dummy; getFilteredReading(dummy);
+    uint16_t dummy; 
+    getFilteredReading(dummy);
 
-    if (diagnosticMode) {
-        static unsigned long lastBat=0;
-        if (millis()-lastBat>=BATTERY_PRINT_INTERVAL) {
-            lastBat=millis();
-            Serial.print("Battery: ");
-            Serial.print(readBattery(),2);
-            Serial.println(" V");
+    // Track last state to avoid repeated prints
+    static uint8_t lastState = 255;  // invalid initial value
+
+    if (deviceState != lastState) {
+        switch(deviceState) {
+            case DEVICE_STATE_INIT:
+                Serial.println("[STATE] INIT");
+                break;
+            case DEVICE_STATE_JOIN:
+                Serial.println("[STATE] JOINING: attempting to join network...");
+                break;
+            case DEVICE_STATE_SEND:
+                Serial.println("[STATE] SEND");
+                break;
+            case DEVICE_STATE_CYCLE:
+                Serial.println("[STATE] CYCLE: scheduling next transmission");
+                break;
+            case DEVICE_STATE_SLEEP:
+                Serial.println("[STATE] SLEEP: entering low power mode");
+                break;
+            default:
+                Serial.println("[STATE] UNKNOWN, resetting to INIT");
+                break;
         }
-        delay(2);
-        return;
+        lastState = deviceState;
     }
 
     // LoRaWAN state machine with LED displays
