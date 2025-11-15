@@ -2,18 +2,22 @@
   CubeCell + MaxBotix — Non-blocking, 10s calibration (pos-outlier filtered),
   baseline + 100 mm leniency, adaptive read rate (0.5s/1.0s).
 
-  RULE:
-    Count consecutive NEW negative extremes that meet the prune requirement
-    (z < 0 && |z| > Z_PRUNE) and are discarded. After 5 in a row, the NEXT
-    new negative extreme is forced into the window (accepted) and we
-    recalculate its z. Then the streak resets to 0.
+  KEEP-AND-FLAG LOGIC:
+    - Every parsed sample is written as a "measurement" JSON line.
+    - Over-threshold -> write only (do NOT push into window).
+    - Anomaly (|z| > Z_PRUNE):
+        * positive -> write only (no push), reset neg streak
+        * negative -> if streak < 5 -> write only (no push), streak++
+                      if streak >= 5 -> force-accept (push), streak=0
+    - Normal -> push into window, streak=0
 
-  Example logs:
-    discarded_new_neg (streak=1)
-    ...
-    discarded_new_neg (streak=5)
-    accept_due_to_neg_discard_streak_and_recalc: value=..., z_before=..., recalculated_z=...
-    protect_one_neg_extreme=1
+  JSON OUTPUT (NDJSON):
+    - cal_progress, cal_done
+    - measurement:
+        fields: mm, z, baseline_mm, is_anomaly (0/1), is_over_threshold (0/1),
+                accepted (0/1), period_ms,
+                forced_accept_neg_streak (0/1, optional),
+                z_before (optional), z_after (optional)
 */
 
 #include "Arduino.h"
@@ -26,7 +30,7 @@
 
 // Rolling window
 static const uint8_t  W            = 5;
-static const float    Z_EPS        = 1e-4f; // higher epsilon to tame tiny sd
+static const float    Z_EPS        = 1e-4f; // tame tiny sd
 
 // Calibration
 static const unsigned CALIB_DURATION_MS = 10000; // 10 s
@@ -39,18 +43,40 @@ static const uint8_t  CAL_MIN_KEEP      = 10;
 static const int      LENIENCY_MM       = 100;   // baseline + 100 mm threshold
 
 // Adaptive read periods (post-cal)
-static const unsigned RUN_BASE_MS       = 1000;  // slowest: 1.0 s
-static const unsigned RUN_FAST_MS       = 500;   // fastest: 0.5 s
+static const unsigned RUN_BASE_MS       = 600000;  // slowest: 1.0 s
+static const unsigned RUN_FAST_MS       = 600000;   // fastest: 0.5 s
 static const float    Z_NEG_FAST        = -2.5f; // go fast if newest z <= -2.5
 
-// Pruning threshold for window items (both + and -)
-static const float    Z_PRUNE           = 6.0f;  // extreme threshold
+// Anomaly threshold (no pruning; just flags)
+static const float    Z_PRUNE           = 6.0f;  // extreme => is_anomaly=1
 
 // ========= POWER =========
 static inline void vextOn()  { pinMode(Vext, OUTPUT); digitalWrite(Vext, LOW); }
 static inline void vextOff() { pinMode(Vext, OUTPUT); digitalWrite(Vext, HIGH); }
 
-// ========= ROLLING WINDOW (shift array) =========
+// ========= JSON HELPERS =========
+static inline void json_begin() { Serial.print('{'); }
+static inline void json_endln() { Serial.println('}'); }
+static inline void json_sep()   { Serial.print(','); }
+
+static inline void json_key(const char* k) {
+  Serial.print('\"'); Serial.print(k); Serial.print("\":");
+}
+static inline void json_str(const char* s) {
+  Serial.print('\"'); Serial.print(s); Serial.print('\"');
+}
+static inline void json_num(long v) { Serial.print(v); }
+static inline void json_float(float v, uint8_t digits=2) { Serial.print(v, digits); }
+static inline void json_event(const char* name) {
+  json_begin();
+  json_key("event"); json_str(name);
+  json_sep(); json_key("t_ms"); json_num((long)millis());
+}
+static inline void json_kv_str(const char* k, const char* v) { json_sep(); json_key(k); json_str(v); }
+static inline void json_kv_num(const char* k, long v)        { json_sep(); json_key(k); json_num(v); }
+static inline void json_kv_f32(const char* k, float v, uint8_t d=2) { json_sep(); json_key(k); json_float(v, d); }
+
+// ========= ROLLING WINDOW =========
 static int     win[W];
 static uint8_t n = 0; // current count (<= W)
 
@@ -72,46 +98,7 @@ static void mean_std(const int *arr, uint16_t cnt, float &mu, float &sd) {
   sd = sqrt(var / cnt);  // population std
 }
 
-// ========= PRUNER (for existing items) =========
-// This prunes existing window items with |z| > Z_PRUNE.
-// It does NOT affect the "discard streak" (that counts NEW discards only).
-static uint8_t protect_one_neg_extreme = 0;
-
-static void prune_window_extremes_verbose() {
-  for (;;) {
-    if (n < 2) return;
-    float mu=0, sd=0; mean_std(win, n, mu, sd);
-    if (sd < Z_EPS) return;
-
-    int removeIdx = -1;
-    float removeZ = 0.0f;
-    for (uint8_t i=0; i<n; ++i) {
-      float z = (win[i] - mu) / sd;
-      if (fabsf(z) > Z_PRUNE) {
-        if (z < 0 && protect_one_neg_extreme) {
-          protect_one_neg_extreme = 0;               // one-time protection
-          Serial.println("prune_skip_once_for_neg_extreme (protected)");
-          continue;                                  // skip this candidate, keep scanning
-        }
-        removeIdx = i; removeZ = z; break;
-      }
-    }
-    if (removeIdx < 0) return;
-
-    Serial.print("removed_from_window: value=");
-    Serial.print(win[removeIdx]);
-    Serial.print("mm, z=");
-    Serial.print(removeZ, 2);
-    Serial.print(", idx=");
-    Serial.print(removeIdx);
-    Serial.println(", reason=|z|>Z_PRUNE");
-
-    for (uint8_t j = removeIdx + 1; j < n; ++j) win[j-1] = win[j];
-    n--;
-  }
-}
-
-// ========= NON-BLOCKING PARSER =========
+// ========= NON-BLOCKING PARSER (MaxBotix "R####") =========
 enum ParseState : uint8_t { WAIT_R = 0, DIG1, DIG2, DIG3, DIG4 };
 static ParseState pstate = WAIT_R;
 static char d0, d1, d2, d3;
@@ -174,8 +161,8 @@ static float computeBaselineFiltered(int *buf, uint16_t &cnt) {
   return mu;
 }
 
-// ========= NEW-NEGATIVE-DISCARD STREAK =========
-static uint8_t neg_discard_streak = 0;  // counts consecutive NEW negative discards
+// ========= NEGATIVE-ANOMALY DISCARD STREAK =========
+static uint8_t neg_discard_streak = 0;
 
 // ========= SETUP / LOOP =========
 void setup() {
@@ -211,21 +198,22 @@ void loop() {
         baseline = computeBaselineFiltered(calib_buf, kept);
         calibrated = true;
 
-        Serial.print("cal=0, CAL_DONE, baseline=");
-        Serial.print(baseline, 2);
-        Serial.print("mm, kept=");
-        Serial.println(kept);
+        // JSON: cal_done
+        json_event("cal_done");
+        json_kv_f32("baseline_mm", baseline, 2);
+        json_kv_num("kept", kept);
+        json_endln();
 
-        n = 0;                // fresh window
-        runPeriodMs = RUN_BASE_MS;  // start at 1.0 s
+        n = 0;                 // fresh window
+        runPeriodMs = RUN_BASE_MS;
         neg_discard_streak = 0;
-        protect_one_neg_extreme = 0;
       } else {
-        Serial.print("cal=1, n=");
-        Serial.print(calib_count);
-        Serial.print(", last=");
-        Serial.print(mm);
-        Serial.println("mm");
+        // JSON: cal_progress
+        json_event("cal_progress");
+        json_kv_num("cal", 1);
+        json_kv_num("count", calib_count);
+        json_kv_num("last_mm", mm);
+        json_endln();
       }
       continue;
     }
@@ -236,17 +224,8 @@ void loop() {
     }
     lastProcess = now;
 
-    // Threshold check against baseline + leniency
+    // Threshold vs baseline + leniency (flag only; no push)
     const float threshold = baseline + (float)LENIENCY_MM;
-    if ((float)mm > threshold) {
-      Serial.print("check sensor: ");
-      Serial.print(mm);
-      Serial.print("mm (> threshold ");
-      Serial.print(threshold, 2);
-      Serial.println(")");
-      // Do NOT add to window when over threshold
-      continue;
-    }
 
     // Compute z for NEW reading vs current window BEFORE append
     float mu=0, sd=0, z=0;
@@ -254,80 +233,75 @@ void loop() {
     if (n > 0) {
       mean_std(win, n, mu, sd);
       if (n >= 2 && sd > Z_EPS) { z = (mm - mu) / sd; have_z = true; }
-      else { z = 0.0f; }  // clamp when sd too small or window too small
+      else { z = 0.0f; }
     } else {
-      z = 0.0f; // first values: no window yet
+      z = 0.0f;
     }
 
-    // Print the incoming value and its z
-    Serial.print("distance=");
-    Serial.print(mm);
-    Serial.print("mm, z=");
-    Serial.print(z, 2);
-    Serial.print(", baseline=");
-    Serial.print(baseline, 2);
-    Serial.print(", period_ms=");
-    Serial.print(runPeriodMs);
-    Serial.print(", neg_discard_streak=");
-    Serial.println(neg_discard_streak);
-
-    // Adaptive period: go faster (0.5 s) if "major negative" z
+    // Adaptive period: go faster (0.5 s) if major negative z
     if (have_z && z <= Z_NEG_FAST) runPeriodMs = RUN_FAST_MS;
     else                           runPeriodMs = RUN_BASE_MS;
 
-    // ---- Decide whether to append newest sample or discard as outlier ----
-    bool is_extreme  = (have_z && fabsf(z) > Z_PRUNE);
-    bool is_negative = (have_z && z < 0);
+    // ---- Flags ----
+    bool is_anomaly        = (have_z && fabsf(z) > Z_PRUNE);
+    bool is_over_threshold = ((float)mm > threshold);
 
-    if (is_extreme) {
-      if (is_negative) {
-        // NEW negative extreme: either accept (after 5 discards) or discard+count
+    // ---- Decide acceptance into rolling window ----
+    bool accepted = false;
+    bool forced_accept_neg_streak = false;
+    float z_before = z;
+    float z_after  = 0.0f;
+
+    if (is_over_threshold) {
+      // Over-threshold never goes into window
+      accepted = false;
+      // Reset streak? Over-threshold is typically positive jump; keep neutral (no change)
+      // If you prefer reset: neg_discard_streak = 0;
+    } else if (is_anomaly) {
+      if (have_z && z < 0) {
+        // Negative anomaly
         if (neg_discard_streak >= 5) {
-          float z_before = z;
-
-          // Force-accept this negative extreme
+          // Force-accept this one into the window
           push_shift_append(mm);
+          accepted = true;
+          forced_accept_neg_streak = true;
 
-          // Reset streak and protect from immediate prune once
-          neg_discard_streak = 0;
-          protect_one_neg_extreme = 1;
-
-          // Recalculate z for the just-appended item with updated window
-          float mu2=0, sd2=0, z_after=0;
-          mean_std(win, n, mu2, sd2);
+          // Recalculate z_after using updated window
+          float mu2=0, sd2=0; mean_std(win, n, mu2, sd2);
           if (n >= 2 && sd2 > Z_EPS) z_after = (win[n-1] - mu2) / sd2;
 
-          Serial.print("accept_due_to_neg_discard_streak_and_recalc: value=");
-          Serial.print(mm);
-          Serial.print("mm, z_before=");
-          Serial.print(z_before, 2);
-          Serial.print(", recalculated_z=");
-          Serial.println(z_after, 2);
-
-          // After append, we may still prune others:
-          prune_window_extremes_verbose();
-          continue;
+          neg_discard_streak = 0; // reset after forced accept
         } else {
-          // Count this discard toward the streak
+          // Write-only, no push
+          accepted = false;
           neg_discard_streak++;
-          Serial.print("discarded_new_neg (streak=");
-          Serial.print(neg_discard_streak);
-          Serial.println(")");
-          continue;
         }
       } else {
-        // Positive extreme: discard and reset the negative discard streak
+        // Positive anomaly -> write-only, no push; reset streak
+        accepted = false;
         neg_discard_streak = 0;
-        Serial.println("discarded_new_pos");
-        continue;
       }
+    } else {
+      // Normal reading -> accept into window and reset streak
+      push_shift_append(mm);
+      accepted = true;
+      neg_discard_streak = 0;
     }
 
-    // Not extreme (or no z yet) -> accept normally and reset streak
-    push_shift_append(mm);
-    neg_discard_streak = 0;
-
-    // Prune older extremes in window (announce each)
-    prune_window_extremes_verbose();
+    // ---- Emit unified measurement line ----
+    json_event("measurement");
+    json_kv_num("mm", mm);
+    json_kv_f32("z", z_before, 2);
+    json_kv_f32("baseline_mm", baseline, 2);
+    json_kv_num("is_anomaly",        is_anomaly ? 1 : 0);
+    json_kv_num("is_over_threshold", is_over_threshold ? 1 : 0);
+    json_kv_num("accepted",          accepted ? 1 : 0);
+    if (forced_accept_neg_streak) {
+      json_kv_num("forced_accept_neg_streak", 1);
+      json_kv_f32("z_after", z_after, 2);
+    }
+    json_kv_num("neg_discard_streak", (long)neg_discard_streak);
+    json_kv_num("period_ms", (long)runPeriodMs);
+    json_endln();
   }
 }
