@@ -1,13 +1,10 @@
 #ifndef SENSOR_H
 #define SENSOR_H
 
-#include "Arduino.h"
-#define triggerPin GPIO5  // used for power/trigger control
+#include <Arduino.h>
 
-// Initializes the sensor and starts calibration via advanced filtering
-void setup_sensor(unsigned int mode, unsigned int sampling_rate, unsigned int numberOfReadings);
-
-// Returns a filtered sensor reading in centimeters (delegates to advanced_filter)
-uint16_t read_sensor_using_modes(unsigned int mode, unsigned int sampling_rate, unsigned int numberOfReadings);
+void setup_sensor(uint8_t mode, uint16_t sampling_rate, uint8_t numberOfReadings);
+bool sensor_read_filtered(uint16_t &distance_mm);
 
 #endif
+

@@ -1,51 +1,61 @@
 # Ultrasonic Sensor & LoRa Reporting Module
 
-This project measures water levels using a MaxBotix HRXL-MaxSonar ultrasonic sensor, filters the readings using a real-time calibration and z-score-based thresholding system, and transmits valid measurements via LoRa using a CubeCell Board Plus. Logged data is also stored in EEPROM for later retrieval.
+This project measures water levels using a MaxBotix HRXL‑MaxSonar ultrasonic sensor, applies lightweight stability filtering, and transmits validated measurements via LoRa using a CubeCell Board Plus. The current firmware is optimized for low‑power, solar‑powered field deployment
 
 ## Features
 
 - **Sensor Support:** MaxBotix HRXL-MaxSonar ultrasonic sensor
-- **Real Time Filtering:** Calibration, baseline rejection, and z-score validation
-- **LoRa Transmission:** Sends JSON-formatted readings over LoRa at filtered intervals
-- **EEPROM Logging** Stores accepted readings with USB connection status (for troubleshooting)
-- **Modular Codebase:** Sensor logic, filtering, and transmission are cleanly separate
+- **Simple Real Time Filtering:** Multi‑sample consistency checks and min/max sanity bounds
+- **LoRa Transmission:** Sends compact byte‑encoded readings over LoRa at fixed intervals
+- **Battery Monitoring** Reports Li‑ion battery voltage each cycle
+- **Modular Codebase:** Sensor logic, filtering, LoRa handling, and configuration are cleanly separated
 
 ## File Overview
 
-- `main.ino` — Main loop; handles timing, battery checks, sensor polling, logging, and LoRa transmission
-- `sensor.h/cpp` — Abstracted sensor interface; wraps filtering logic and exposes clean API
-- `advanced_filter.h/cpp` — Real-time calibration and filtering logic with diagnostic output
-- `sensorcfg.h` — Pin assignments and hardware configuratio
+- `main.ino` — Main loop; handles timing, battery checks, sensor polling, filtering, and LoRa transmission
+- `sensor.h/cpp` — Sensor interface; reads MaxBotix serial frames and performs basic validation
+- `simple_sensor.h/cpp` — Lightweight filtering logic (range checks, stability checks)
+- `remot_config.cpp/h` — Optional remote configuration via LoRa downlink
+- `sensorcfg.h` — Pin assignments, LoRaWAN keys, timing constants, and hardware configuration
 
 ## How It Works
 
-1. **Setup:** Initializes serial ports, EEPROM, sensor power, and LoRa radio
-2. **Calibration:** Collects baseline readings for 10 seconds, filters outliers, and computes a stable reference 
+1. **Setup:** Initializes serial ports, sensor power, and LoRa radio
+2. **Calibration:** Performs a short warm‑up period for the ultrasonic sensor
 3. **Measurement Loop:** 
-- Polls sensor every 100 ms
-- Accepts readings only every 3000 ms if they pass baseline and z-score checks
-- Logs accepted readings to EEPROM and transmits over LoRa
-- Prints battery voltage every 3000 ms
-- Responds to serial commands (e.g. "dump" to view logs, "mode" to toggle diagnostic mode)
+- Polls the sensor at the configured interval
+- Reads multiple samples and applies simple filtering
+- Accepts a reading only if it passes stability and sanity checks
+- Encodes distance, battery voltage, and an error flag into a compact LoRa payload
+- Transmits via LoRaWAN on FPort 2
+- Enters deep sleep until the next cycle
 
 ## Customization
 
-- Adjust SAMPLE_INTERVAL and RUN_PERIOD_MS in main.ino and advanced_filter.cpp to control polling and filtering cadence
-- Modify LENIENCY_MM or Z_CAL_POS_MAX in advanced_filter.cpp to tune rejection sensitivity
-- Update LoRaWAN region and keys in main.ino to match your deployment
+- Adjust measurement intervals and warm‑up time in sensorcfg.h
+- Modify filtering thresholds in simple_sensor.cpp
+- Update LoRaWAN region and keys in sensorcfg.h to match your deployment
 
 ## Getting Started
 
 1. Connect the MaxBotix sensor to the CubeCell Board Plus using the specified serial and power pins
-2. Upload the code using Arduino IDE or VS Code with CubeCell support
-3. Open the Serial Monitor at 115200 baud to view calibration and diagnostic output
-4. Type "dump" in the Serial Monitor to view stored readings (when not connected via USB)
+2. Set LoRaWAN keys in sensorcfg.h
+3. Upload the code using Arduino IDE or VS Code with CubeCell support
+4. Open the Serial Monitor at 115200 baud to view basic diagnostic output
 
 ## Troubleshooting
 
-- If no readings are transmitted, ensure the sensor is outputting valid serial frames and calibration completes successfully
-- If readings are rejected too often, reduce LENIENCY_MM or increase CAL_MIN_KEEP
-- If LoRa transmission fails, verify antenna connection and regional frequency settings
-- If EEPROM logs appear corrupted, check for power interruptions or excessive write cycles
+- If no readings are transmitted:
+    Ensure the sensor is outputting valid serial frames
+    Verify sensor warm‑up time and wiring
+- If readings appear unstable:
+    Increase sample count or adjust filtering thresholds
+    Check for angled surfaces, obstructions, or environmental noise
+- If LoRa transmission fails:
+    Verify antenna connection and regional frequency settings
+    Confirm device successfully joins the network
+- If battery voltage looks incorrect:
+    Check ADC scaling constants
+    Ensure all grounds (panel, battery, board) are properly tied together
 
 

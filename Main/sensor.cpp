@@ -1,21 +1,12 @@
-#include "sensor.h"          
-#include "sensorcfg.h"       
-#include "advanced_filter.h" 
+#include "sensor.h"
+#include "simple_sensor.h"
 
-// Initializes the sensor system.
-// Delegates setup to the advanced filter module, which powers the sensor,
-// starts Serial1, and begins calibration.
-void setup_sensor(unsigned int mode, unsigned int sampling_rate, unsigned int numberOfReadings) {
-    Serial.println("Setting up sensor with advanced filtering...");
-    setupAdvancedFilter();  // Handles sensor power and calibration logic
+// Forward to simple_sensor implementation
+void setup_sensor(uint8_t mode, uint16_t sampling_rate, uint8_t numberOfReadings) {
+    simple_sensor_setup(mode, sampling_rate, numberOfReadings);
 }
 
-// Returns a filtered sensor reading in millimeters.
-// If the reading is rejected by the filter (e.g. during calibration or threshold exceeded),
-// returns 0 to indicate no valid measurement.
-uint16_t read_sensor_using_modes(unsigned int mode, unsigned int sampling_rate, unsigned int numberOfReadings) {
-    uint16_t distance_mm;
-    bool accepted = getFilteredReading(distance_mm);
-    return accepted ? distance_mm : 0;
+bool sensor_read_filtered(uint16_t &distance_mm) {
+    return simple_sensor_read_filtered(distance_mm);
 }
 

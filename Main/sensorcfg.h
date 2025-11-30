@@ -7,3 +7,4 @@
 #define SENSOR_PIN 36   // GPIO36 (VP) is analog-capable on ESP32
 
 #endif
+
